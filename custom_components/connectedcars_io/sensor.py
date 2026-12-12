@@ -815,8 +815,14 @@ class MinVwEntityRestore(MinVwEntity, RestoreSensor):
                     self._dict[key] = last_state.attributes[key]
             _LOGGER.debug("State: %s, Attributes: %s", last_state.state, self._dict)
 
-        await MinVwEntity.async_update(self)
-        self.async_write_ha_state()
+        # Fetch the first data in the background so setup does not wait.
+        # The restored state is shown until the data has arrived.
+        self.platform.config_entry.async_create_background_task(
+            self.hass,
+            self.async_update_ha_state(True),
+            f"connectedcars_io first update {self.entity_id}",
+            eager_start=False,
+        )
 
     # async def async_get_last_sensor_data(self):
     #     """Restore Utility Meter Sensor Extra Stored Data."""

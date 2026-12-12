@@ -11,6 +11,7 @@ from datetime import UTC, datetime, timedelta
 import json
 import logging
 import secrets
+import time
 
 from aiohttp import web
 
@@ -21,6 +22,11 @@ from .const import DOMAIN
 _LOGGER = logging.getLogger(__name__)
 
 MAX_COLORED_TRIPS = 8  # categorical palette slots; older trips render neutral
+
+# How long fetched trips are reused. Reopening the map, or a dashboard reloading
+# its iframe, then skips the round trip to Connected Cars. A trip that ends in
+# the meantime shows up at the latest this much later.
+TRIPS_CACHE_SECONDS = 5 * 60
 
 # The core map_tiles proxy (HA 2026.9+) publishes its rotating access token in
 # hass.data under its own domain. Looked up rather than imported, so this module
@@ -36,7 +42,7 @@ OSM_ATTRIBUTION = (
     '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
     " contributors"
 )
-MIN_MAP_ZOOM = 1  # Leaflet zoom 0 drives the MapLibre adapter to -1
+MIN_MAP_ZOOM = 1  # Leaflet zoom; MapLibre runs one lower, so this is its 0
 MAX_MAP_ZOOM = 20  # MapLibre overzooms the vector source rather than stop at it
 MAX_RASTER_ZOOM = 19  # OSM serves no raster past this
 
@@ -276,6 +282,8 @@ class ConnectedCarsTripsMapView(HomeAssistantView):
     def __init__(self, hass) -> None:
         """Initialize."""
         self.hass = hass
+        # (token, vin, limit, selection) -> (expires, vehicle, trips)
+        self._cache = {}
 
     async def get(self, request, token):
         """Render the map page."""
@@ -312,24 +320,35 @@ class ConnectedCarsTripsMapView(HomeAssistantView):
             from_iso = _api_iso(datetime.now(UTC) - timedelta(days=days))
             selection = {"days": days, "from": None, "to": None}
 
-        vehicles = await client.get_vehicle_instances()
-        vehicle = next(
-            (v for v in vehicles if vin is None or v["vin"] == vin), None
-        )
-        if vehicle is None:
-            return web.Response(status=404, text="Unknown VIN")
-
-        trips = (
-            await client.get_trips(
-                vehicle["id"],
-                from_iso=from_iso,
-                to_iso=to_iso,
-                limit=limit,
-                include_events=True,
-                include_positions=True,
+        # Keyed on the selection rather than the computed start, which moves
+        # with every request for a days preset.
+        key = (token, vin, limit, selection["days"], from_q, to_q)
+        now = time.monotonic()
+        cached = self._cache.get(key)
+        if cached is not None and cached[0] > now:
+            _, vehicle, trips = cached
+        else:
+            vehicles = await client.get_vehicle_instances()
+            vehicle = next(
+                (v for v in vehicles if vin is None or v["vin"] == vin), None
             )
-            or []
-        )
+            if vehicle is None:
+                return web.Response(status=404, text="Unknown VIN")
+
+            trips = (
+                await client.get_trips(
+                    vehicle["id"],
+                    from_iso=from_iso,
+                    to_iso=to_iso,
+                    limit=limit,
+                    include_events=True,
+                    include_positions=True,
+                )
+                or []
+            )
+            # Drop expired entries so other ranges do not pile up.
+            self._cache = {k: v for k, v in self._cache.items() if v[0] > now}
+            self._cache[key] = (now + TRIPS_CACHE_SECONDS, vehicle, trips)
         payload = build_payload(
             vehicle, trips, selection, _tile_config(self.hass, token), show_legend
         )
@@ -368,7 +387,7 @@ class ConnectedCarsMapTileTokenView(HomeAssistantView):
 
 
 def render_map_html(payload):
-    """Self-contained Leaflet page; payload is inlined as JSON."""
+    """Self-contained map page; payload is inlined as JSON."""
     return _MAP_HTML.replace("__PAYLOAD__", json.dumps(payload, ensure_ascii=False))
 
 
@@ -378,8 +397,9 @@ _MAP_HTML = """<!DOCTYPE html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Ture</title>
-<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
-<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<link rel="stylesheet" href="https://unpkg.com/maplibre-gl@6.21.0/dist/maplibre-gl.css">
+<!-- Fetched while the page parses instead of after the script asks for it. -->
+<link rel="modulepreload" href="https://unpkg.com/maplibre-gl@6.21.0/dist/maplibre-gl.mjs" crossorigin>
 <style>
   :root {
     --surface-1: #fcfcfb;
@@ -475,73 +495,64 @@ _MAP_HTML = """<!DOCTYPE html>
     border-radius: 6px 0 0 0;
   }
   .leaflet-container .leaflet-control-attribution a { color: var(--text-secondary); }
+  .cc-tip .maplibregl-popup-content {
+    font-family: inherit; font-size: 12px; padding: 4px 8px;
+    background: var(--surface-1); color: var(--text-primary);
+  }
+  .cc-tip .maplibregl-popup-tip { display: none; }
+  .maplibregl-ctrl-attrib.maplibregl-attrib-empty { display: none; }
+  .maplibregl-ctrl-bottom-right .maplibregl-ctrl-attrib {
+    background: var(--surface-1);
+    color: var(--text-secondary);
+    border-radius: 6px 0 0 0;
+  }
+  .maplibregl-ctrl-attrib a { color: var(--text-secondary); }
 </style>
 </head>
 <body>
 <div id="map"></div>
 <div class="legend" id="legend"></div>
-<script>
+<script type="module">
 "use strict";
 const DATA = __PAYLOAD__;
-const darkQuery = window.matchMedia
-  ? window.matchMedia("(prefers-color-scheme: dark)")
-  : null;
+const darkQuery = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
 let dark = Boolean(darkQuery && darkQuery.matches);
-let ring = dark ? "#1a1a19" : "#ffffff";
+const ringColor = (wantDark) => (wantDark ? "#1a1a19" : "#ffffff");
 const showLegend = DATA.showLegend !== false;
 const tileConfig = DATA.tiles;
 
-const map = L.map("map", {
-  zoomControl: !showLegend,
-  minZoom: tileConfig.minZoom,
-  maxZoom: tileConfig.maxZoom,
-});
-map.attributionControl.setPrefix("");
-if (showLegend) L.control.zoom({ position: 'topright' }).addTo(map);
-
-// --- Base map --------------------------------------------------------------
-// The one Home Assistant itself draws: MapLibre over the vector tiles its
-// map_tiles proxy serves, falling back to that proxy's raster tiles where
-// WebGL2 is missing. Follows the frontend's own src/common/map/base-layer.ts,
-// including its version pins.
-const MAPLIBRE = "https://unpkg.com/maplibre-gl@5.24.0/dist/";
-const MAPLIBRE_LEAFLET =
-  "https://unpkg.com/@maplibre/maplibre-gl-leaflet@0.1.4/leaflet-maplibre-gl.js";
+// --- Base map ----------------------------------------------------------------
+// Drawn the way Home Assistant's own map draws it now: MapLibre on its own over
+// the vector tiles of the core map_tiles proxy, with the trips as MapLibre layers
+// so they move with the map. Leaflet only comes in as the raster fallback where
+// WebGL2 is missing. MapLibre is pinned to the version the frontend ships.
+const MAPLIBRE = "https://unpkg.com/maplibre-gl@6.21.0/dist/";
+const LEAFLET = "https://unpkg.com/leaflet@1.9.4/dist/";
 // Without it Arabic and Hebrew labels render reversed. MapLibre's worker loads
 // it, hence a URL rather than a script tag.
 const RTL_TEXT_PLUGIN = "/static/map/mapbox-gl-rtl-text.js";
+// Mirrors TOKEN_HEADER in the core map_tiles integration. A token in the URL is
+// part of the browser's cache key, so every rotation would empty the tile cache.
+const TOKEN_HEADER = "X-Map-Tiles-Token";
+// MapLibre draws 512 px tiles, so its zoom is one below Leaflet's for the same
+// view. The payload's zoom limits are in Leaflet's terms.
+const ZOOM_OFFSET = 1;
+const FIT_PADDING = 30;
+const FIT_MAX_ZOOM = 15;
 // Browsers keep about 16 live WebGL contexts and drop the oldest, which a
 // dashboard full of maps hits. A transient loss is restored, hence the grace.
 const CONTEXT_RESTORE_GRACE = 2000;
 const RECOVERY_THROTTLE = 30000;
+const OVERLAY = "cc-trips";
 
 let token = tileConfig.token || "";
-let rasterLayer = null;
-let vectorLayer = null;
 let renewPending = false;
 let lastRenew = 0;
-let lastRecovery = 0;
-let refused = false;
-// Replaced once a base layer is up. Raster has no dark variant of its own, so
-// there it stays a no-op and the CSS filter does the work.
-let setDarkMode = () => {};
+// Set by whichever map is up: the vector map re-applies a refused style, the
+// raster map redraws its tiles.
 let onTokenChange = () => {};
-
-// MapLibre's worker fetches tiles and Leaflet asks for raster ones with an
-// <img>. Neither can set a header, so the token has to ride in the URL.
-function withToken(url) {
-  try {
-    const parsed = new URL(url, window.location.href);
-    if (parsed.origin === window.location.origin &&
-        parsed.pathname.indexOf("/api/map_tiles/") === 0) {
-      parsed.searchParams.set("token", token);
-      return parsed.href;
-    }
-  } catch (err) {
-    // Nothing we can rewrite, so hand it back untouched.
-  }
-  return url;
-}
+// The drawn map, once there is one: fitTrip(i), emphasize(i, width), setDark(d).
+let engine = null;
 
 function loadAsset(tag, props) {
   return new Promise((resolve, reject) => {
@@ -576,127 +587,222 @@ async function loadStyle(wantDark) {
   if (typeof style.sprite === "string") {
     style.sprite = absolute(style.sprite);
   } else if (Array.isArray(style.sprite)) {
-    style.sprite = style.sprite.map(
-      (sprite) => Object.assign({}, sprite, { url: absolute(sprite.url) })
-    );
+    style.sprite = style.sprite.map((sprite) => Object.assign({}, sprite, { url: absolute(sprite.url) }));
   }
   return style;
 }
 
-function addRaster() {
-  rasterLayer = L.tileLayer(tileConfig.url, {
-    attribution: tileConfig.attribution,
-    maxZoom: tileConfig.maxZoom,
-    // OSM's raster stops at 19 and the proxy refuses higher, so Leaflet scales
-    // that level up rather than asking for tiles which are not there.
-    maxNativeZoom: tileConfig.rasterMaxZoom,
-    // Leaflet substitutes any layer option into the URL template.
-    token: token,
-  }).addTo(map);
-  if (tileConfig.token) rasterLayer.on("tileerror", renewToken);
+function renewToken() {
+  if (!tileConfig.token || renewPending) return;
+  if (Date.now() - lastRenew < RECOVERY_THROTTLE) return;
+  renewPending = true;
+  fetch(tileConfig.tokenUrl, { cache: "no-store" })
+    .then((res) => (res.ok ? res.json() : null))
+    .then((body) => {
+      if (!body || !body.token || body.token === token) return;
+      token = body.token;
+      onTokenChange();
+    })
+    .catch(() => {})
+    .finally(() => {
+      renewPending = false;
+      lastRenew = Date.now();
+    });
 }
 
-async function addVector() {
-  // Only loaded on the vector path, so the raster fallback stays as light as
-  // it was.
-  await loadAsset("link", {
-    rel: "stylesheet",
-    href: MAPLIBRE + "maplibre-gl.css",
-  }).catch(() => {});
-  await loadAsset("script", { src: MAPLIBRE + "maplibre-gl.js" });
-  await loadAsset("script", { src: MAPLIBRE_LEAFLET });
+// --- Shared pieces of both maps ----------------------------------------------
+const fmt = (iso, withDate) => {
+  const d = new Date(iso);
+  const opts = withDate
+    ? { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }
+    : { hour: "2-digit", minute: "2-digit" };
+  return d.toLocaleString("da-DK", opts);
+};
+const tripColor = (trip) => (dark ? trip.colorDark : trip.colorLight);
+const tripLabel = (trip) =>
+  fmt(trip.startTime, true) + " · " +
+  (trip.distanceKm != null ? trip.distanceKm.toFixed(1) : "?") + " km" +
+  (trip.durationMin != null ? " · " + trip.durationMin + " min" : "");
+const eventLabel = (ev) =>
+  ev.name + " (" + ev.severityName + ") · " + fmt(ev.time, false) +
+  (ev.g != null ? " · " + ev.g + " g" : "");
 
+function startElement(trip) {
+  const el = document.createElement("div");
+  el.className = "start-icon";
+  el.style.borderColor = tripColor(trip);
+  return el;
+}
+
+function eventElement(ev) {
+  const el = document.createElement("div");
+  el.className = "ev-icon";
+  el.style.background = ev.color;
+  el.textContent = ev.letter;
+  return el;
+}
+
+// [[west, south], [east, north]] of the given [lat, lon] paths, or null.
+function boundsOf(paths) {
+  let w = Infinity, s = Infinity, e = -Infinity, n = -Infinity;
+  paths.forEach((path) => path.forEach(([lat, lon]) => {
+    if (lon < w) w = lon;
+    if (lon > e) e = lon;
+    if (lat < s) s = lat;
+    if (lat > n) n = lat;
+  }));
+  return w === Infinity ? null : [[w, s], [e, n]];
+}
+const allBounds = boundsOf(DATA.trips.map((trip) => trip.path));
+
+// Repainted when the OS theme flips, as the base map is.
+const startMarkers = [];
+
+// --- Vector map --------------------------------------------------------------
+const overlaySource = {
+  type: "geojson",
+  data: {
+    type: "FeatureCollection",
+    features: DATA.trips.map((trip, i) => ({
+      type: "Feature",
+      // Feature ids start at 1: feature-state needs an id, and 0 reads as none.
+      id: i + 1,
+      properties: { light: trip.colorLight, dark: trip.colorDark, label: tripLabel(trip) },
+      geometry: { type: "LineString", coordinates: trip.path.map(([lat, lon]) => [lon, lat]) },
+    })),
+  },
+};
+
+// The trips ride in the style itself, on top of every base layer, so a theme
+// change diffs them along instead of dropping them.
+function withOverlay(style, wantDark) {
+  const round = { "line-join": "round", "line-cap": "round" };
+  return Object.assign({}, style, {
+    sources: Object.assign({}, style.sources, { [OVERLAY]: overlaySource }),
+    layers: style.layers.concat([
+      {
+        // white/dark casing under the line separates overlapping trips
+        id: OVERLAY + "-casing", type: "line", source: OVERLAY, layout: round,
+        paint: { "line-color": ringColor(wantDark), "line-width": 7, "line-opacity": 0.8 },
+      },
+      {
+        id: OVERLAY + "-line", type: "line", source: OVERLAY, layout: round,
+        paint: {
+          "line-color": ["get", wantDark ? "dark" : "light"],
+          "line-width": ["coalesce", ["feature-state", "width"], 3],
+        },
+      },
+    ]),
+  });
+}
+
+// Same-origin proxy requests carry the token in a header, as the frontend's
+// withMapTilesToken does. Absolute, or the worker cannot resolve them.
+function withToken(url) {
+  let parsed;
   try {
-    const rtl = window.maplibregl.setRTLTextPlugin(
-      new URL(RTL_TEXT_PLUGIN, window.location.href).href, true
-    );
-    if (rtl && rtl.catch) rtl.catch(() => {});
+    parsed = new URL(url, window.location.href);
   } catch (err) {
-    // Already requested, or unavailable. Those scripts read reversed; the rest
-    // of the map still renders.
+    return { url: url };
   }
+  if (token && parsed.origin === window.location.origin &&
+      parsed.pathname.indexOf("/api/map_tiles/") === 0) {
+    return { url: parsed.href, headers: { [TOKEN_HEADER]: token } };
+  }
+  return { url: parsed.href };
+}
 
-  const layer = L.maplibreGL({
-    style: await loadStyle(dark),
-    // Absolute, or the worker fetching tiles cannot resolve them.
-    transformRequest: (url) => ({ url: withToken(url) }),
+async function startVector() {
+  const [lib, style] = await Promise.all([import(MAPLIBRE + "maplibre-gl.mjs"), loadStyle(dark)]);
+
+  Promise.resolve()
+    .then(() => lib.setRTLTextPlugin(new URL(RTL_TEXT_PLUGIN, window.location.href).href, true))
+    .catch(() => {
+      // Already requested, or unavailable. Those scripts read reversed; the rest
+      // of the map still renders.
+    });
+
+  const glMap = new lib.Map({
+    container: "map",
+    style: withOverlay(style, dark),
+    bounds: allBounds || undefined,
+    fitBoundsOptions: { padding: FIT_PADDING, maxZoom: FIT_MAX_ZOOM - ZOOM_OFFSET },
+    center: allBounds ? undefined : [10.5, 56.0],
+    zoom: allBounds ? undefined : 6 - ZOOM_OFFSET,
+    minZoom: tileConfig.minZoom - ZOOM_OFFSET,
+    maxZoom: tileConfig.maxZoom - ZOOM_OFFSET,
+    // Trips are read north-up; no rotate or pitch gestures
+    dragRotate: false,
+    pitchWithRotate: false,
+    touchPitch: false,
     // Draws CJK with the device's own fonts instead of fetching glyphs for it.
     localIdeographFontFamily: "sans-serif",
+    attributionControl: { compact: false },
+    transformRequest: withToken,
   });
-  // The adapter builds the MapLibre map in onAdd, so a refused context or a
-  // blocked worker throws here rather than earlier.
-  layer.addTo(map);
-  vectorLayer = layer;
-  watchVector(layer.getMaplibreMap());
-}
+  glMap.touchZoomRotate.disableRotation();
+  glMap.keyboard.disableRotation();
+  glMap.addControl(new lib.NavigationControl({ showCompass: false }), showLegend ? "top-right" : "top-left");
 
-function watchVector(glMap) {
-  let contextLost = false;
-  let fallbackTimer = null;
-  // Tracked apart so a failed style request rolls back to what is displayed,
-  // not to the opposite of what it asked for.
+  const tip = new lib.Popup({ closeButton: false, closeOnClick: false, offset: 10, maxWidth: "none", className: "cc-tip" });
+
+  DATA.trips.forEach((trip) => {
+    const el = startElement(trip);
+    startMarkers.push({ trip: trip, el: el });
+    new lib.Marker({ element: el }).setLngLat([trip.path[0][1], trip.path[0][0]]).addTo(glMap);
+    trip.events.forEach((ev) => {
+      const at = [ev.lon, ev.lat];
+      const evEl = eventElement(ev);
+      evEl.addEventListener("mouseenter", () => tip.setLngLat(at).setText(eventLabel(ev)).addTo(glMap));
+      evEl.addEventListener("mouseleave", () => tip.remove());
+      new lib.Marker({ element: evEl }).setLngLat(at).addTo(glMap);
+    });
+  });
+
+  const setWidth = (id, width) => {
+    if (glMap.getSource(OVERLAY)) glMap.setFeatureState({ source: OVERLAY, id: id }, { width: width });
+  };
+  let hovered = null;
+  glMap.on("mousemove", OVERLAY + "-line", (event) => {
+    const feature = event.features && event.features[0];
+    if (!feature) return;
+    if (hovered !== feature.id) {
+      if (hovered !== null) setWidth(hovered, 3);
+      hovered = feature.id;
+      setWidth(hovered, 5);
+    }
+    glMap.getCanvas().style.cursor = "pointer";
+    tip.setLngLat(event.lngLat).setText(feature.properties.label).addTo(glMap);
+  });
+  glMap.on("mouseleave", OVERLAY + "-line", () => {
+    if (hovered !== null) setWidth(hovered, 3);
+    hovered = null;
+    glMap.getCanvas().style.cursor = "";
+    tip.remove();
+  });
+
+  // Styles are fetched, so only the newest request may touch the map. Tracked
+  // apart so a failed style request rolls back to what is displayed.
   let applied = dark;
   let requested = dark;
   let latest = 0;
-
-  function onVisibility() {
-    if (contextLost) scheduleSwap();
-  }
-
-  function swapToRaster() {
-    if (!vectorLayer) return;
-    document.removeEventListener("visibilitychange", onVisibility);
-    try {
-      vectorLayer.remove();
-    } catch (err) {
-      // May never have finished being added.
-    }
-    vectorLayer = null;
-    setDarkMode = () => {};
-    addRaster();
-  }
-
-  function scheduleSwap() {
-    clearTimeout(fallbackTimer);
-    // Backgrounding drops the context too, and there it comes back on return.
-    if (!vectorLayer || document.hidden) return;
-    fallbackTimer = setTimeout(swapToRaster, CONTEXT_RESTORE_GRACE);
-  }
+  let refused = false;
+  let lastRecovery = 0;
 
   function applyStyle(wantDark, rebuild) {
-    // Styles are fetched, so only the newest request may touch the map.
     const request = ++latest;
-    loadStyle(wantDark)
-      .then((style) => {
-        if (request !== latest) return;
-        applied = wantDark;
-        const gl = vectorLayer && vectorLayer.getMaplibreMap();
-        if (!gl) return;
-        // A recovery re-applies the style it already has, and MapLibre would
-        // diff that down to no change at all, leaving the refused source just
-        // as dead. Only a full reload rebuilds it. A theme change needs no
-        // such thing: those two styles differ, so the diff does the work and
-        // keeps the map on screen while it swaps.
-        gl.setStyle(style, rebuild ? { diff: false } : undefined);
-      })
-      .catch(() => {
-        if (request === latest) requested = applied;
-      });
+    loadStyle(wantDark).then((next) => {
+      if (request !== latest) return;
+      applied = wantDark;
+      // A recovery re-applies the style it already has, and MapLibre would diff
+      // that down to no change at all, leaving the refused source just as dead.
+      // Only a full reload rebuilds it. A theme change diffs, so the map stays
+      // on screen while it swaps.
+      glMap.setStyle(withOverlay(next, wantDark), rebuild ? { diff: false } : undefined);
+    }).catch(() => {
+      if (request === latest) requested = applied;
+    });
   }
-
-  glMap.on("webglcontextlost", () => {
-    contextLost = true;
-    scheduleSwap();
-  });
-  glMap.on("webglcontextrestored", () => {
-    contextLost = false;
-    clearTimeout(fallbackTimer);
-  });
-  document.addEventListener("visibilitychange", onVisibility);
-  map.on("unload", () => {
-    clearTimeout(fallbackTimer);
-    document.removeEventListener("visibilitychange", onVisibility);
-  });
 
   glMap.on("error", (event) => {
     const status = event.error && event.error.status;
@@ -709,72 +815,150 @@ function watchVector(glMap) {
     refused = true;
     renewToken();
   });
-
-  setDarkMode = (wantDark) => {
-    if (!vectorLayer || wantDark === requested) return;
-    requested = wantDark;
-    applyStyle(wantDark);
-  };
   // A refused request leaves the source dead: the TileJSON is fetched once and
-  // never retried, so only a new token can revive it.
+  // never retried, so only a new token can revive it. Other requests simply use
+  // the new token, which is read when each one is made.
   onTokenChange = () => {
-    if (vectorLayer && refused) {
+    if (refused) {
       refused = false;
       applyStyle(requested, true);
     }
   };
+
+  let contextLost = false;
+  let fallbackTimer = null;
+  function onVisibility() {
+    if (contextLost) scheduleSwap();
+  }
+  function swapToRaster() {
+    document.removeEventListener("visibilitychange", onVisibility);
+    engine = null;
+    onTokenChange = () => {};
+    startMarkers.length = 0;
+    try {
+      glMap.remove();
+    } catch (err) {
+      // Already torn down by the lost context.
+    }
+    startRaster();
+  }
+  function scheduleSwap() {
+    clearTimeout(fallbackTimer);
+    // Backgrounding drops the context too, and there it comes back on return.
+    if (document.hidden) return;
+    fallbackTimer = setTimeout(swapToRaster, CONTEXT_RESTORE_GRACE);
+  }
+  glMap.on("webglcontextlost", () => {
+    contextLost = true;
+    scheduleSwap();
+  });
+  glMap.on("webglcontextrestored", () => {
+    contextLost = false;
+    clearTimeout(fallbackTimer);
+  });
+  document.addEventListener("visibilitychange", onVisibility);
+
+  engine = {
+    fitTrip: (i) => glMap.fitBounds(boundsOf([DATA.trips[i].path]), { padding: FIT_PADDING }),
+    emphasize: (i, width) => setWidth(i + 1, width),
+    setDark: (wantDark) => {
+      if (wantDark === requested) return;
+      requested = wantDark;
+      applyStyle(wantDark);
+    },
+  };
 }
 
-function renewToken() {
-  if (!tileConfig.token || renewPending) return;
-  if (Date.now() - lastRenew < RECOVERY_THROTTLE) return;
-  renewPending = true;
-  fetch(tileConfig.tokenUrl, { cache: "no-store" })
-    .then((res) => (res.ok ? res.json() : null))
-    .then((body) => {
-      if (!body || !body.token || body.token === token) return;
-      token = body.token;
-      if (rasterLayer) {
-        rasterLayer.options.token = token;
-        rasterLayer.redraw(); // refused tiles are cached as failures
-      }
-      onTokenChange();
-    })
-    .catch(() => {})
-    .finally(() => {
-      renewPending = false;
-      lastRenew = Date.now();
+// --- Raster fallback ---------------------------------------------------------
+async function startRaster() {
+  // A fresh element, in case MapLibre left its classes on the old one.
+  const fresh = document.createElement("div");
+  fresh.id = "map";
+  document.getElementById("map").replaceWith(fresh);
+
+  await Promise.all([
+    loadAsset("link", { rel: "stylesheet", href: LEAFLET + "leaflet.css" }).catch(() => {}),
+    loadAsset("script", { src: LEAFLET + "leaflet.js" }),
+  ]);
+  const L = window.L;
+  const map = L.map("map", {
+    zoomControl: false,
+    minZoom: tileConfig.minZoom,
+    maxZoom: tileConfig.maxZoom,
+  });
+  map.attributionControl.setPrefix("");
+  L.control.zoom({ position: showLegend ? "topright" : "topleft" }).addTo(map);
+
+  const raster = L.tileLayer(tileConfig.url, {
+    attribution: tileConfig.attribution,
+    maxZoom: tileConfig.maxZoom,
+    // OSM's raster stops at 19 and the proxy refuses higher, so Leaflet scales
+    // that level up rather than asking for tiles which are not there.
+    maxNativeZoom: tileConfig.rasterMaxZoom,
+    // An <img> can carry no header, so here the token has to ride in the URL.
+    // Leaflet substitutes any layer option into the URL template.
+    token: token,
+  }).addTo(map);
+  if (tileConfig.token) raster.on("tileerror", renewToken);
+  onTokenChange = () => {
+    raster.options.token = token;
+    raster.redraw(); // refused tiles are cached as failures
+  };
+
+  const lines = DATA.trips.map((trip) => {
+    const casing = L.polyline(trip.path, { color: ringColor(dark), weight: 7, opacity: 0.8, interactive: false }).addTo(map);
+    const line = L.polyline(trip.path, { color: tripColor(trip), weight: 3 }).addTo(map);
+    line.bindTooltip(tripLabel(trip), { sticky: true });
+    line.on("mouseover", () => line.setStyle({ weight: 5 }));
+    line.on("mouseout", () => line.setStyle({ weight: 3 }));
+
+    const el = startElement(trip);
+    startMarkers.push({ trip: trip, el: el });
+    L.marker(trip.path[0], {
+      icon: L.divIcon({ className: "", html: el, iconSize: [10, 10], iconAnchor: [5, 5] }),
+      interactive: false,
+    }).addTo(map);
+    trip.events.forEach((ev) => {
+      L.marker([ev.lat, ev.lon], {
+        icon: L.divIcon({ className: "", html: eventElement(ev), iconSize: [16, 16], iconAnchor: [8, 8] }),
+      }).addTo(map).bindTooltip(eventLabel(ev));
     });
+    return { trip: trip, casing: casing, line: line };
+  });
+
+  if (allBounds) {
+    map.fitBounds([[allBounds[0][1], allBounds[0][0]], [allBounds[1][1], allBounds[1][0]]],
+      { padding: [FIT_PADDING, FIT_PADDING], maxZoom: FIT_MAX_ZOOM });
+  } else {
+    map.setView([56.0, 10.5], 6);
+  }
+
+  engine = {
+    fitTrip: (i) => map.fitBounds(lines[i].line.getBounds(), { padding: [FIT_PADDING, FIT_PADDING] }),
+    emphasize: (i, width) => lines[i].line.setStyle({ weight: width }),
+    // OpenStreetMap ships one raster style, so the CSS filter darkens the tiles
+    // and only the routes need repainting.
+    setDark: (wantDark) => lines.forEach((item) => {
+      item.casing.setStyle({ color: ringColor(wantDark) });
+      item.line.setStyle({ color: wantDark ? item.trip.colorDark : item.trip.colorLight });
+    }),
+  };
 }
 
 if (tileConfig.styleLight && token && supportsWebGL2()) {
-  addVector().catch(() => {
-    // No style, no script or no context, but still a map.
-    if (vectorLayer) {
-      try {
-        vectorLayer.remove();
-      } catch (err) {
-        // Never finished being added.
-      }
-      vectorLayer = null;
-    }
-    addRaster();
+  startVector().catch(() => {
+    // No script, no style or no context, but still a map.
+    if (!engine) startRaster();
   });
 } else {
-  addRaster();
+  startRaster();
 }
 
 // The core rotates the token every 30 minutes and a dashboard stays open far
 // longer, so renew ahead of that as well as on a refusal.
 if (tileConfig.token) setInterval(renewToken, 10 * 60 * 1000);
-const fmt = (iso, withDate) => {
-  const d = new Date(iso);
-  const opts = withDate
-    ? { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }
-    : { hour: "2-digit", minute: "2-digit" };
-  return d.toLocaleString("da-DK", opts);
-};
 
+// --- Legend ------------------------------------------------------------------
 const sel = DATA.selection;
 const fmtDay = (s) => new Date(s + "T00:00:00").toLocaleDateString("da-DK",
   { day: "2-digit", month: "2-digit", year: "numeric" });
@@ -799,14 +983,13 @@ if (isCollapsed) legend.classList.add('collapsed');
 const vehicle = DATA.vehicle || "Bil";
 const titleText = document.createTextNode(` ${vehicle} · ${headline}`);
 const legendh1 = document.createElement('h1');
-legendh1.addEventListener('click', function() {
+legendh1.addEventListener('click', function () {
   const isCollapsed = legend.classList.toggle('collapsed');
   localStorage.setItem(CollapseStorageKey, isCollapsed ? 'true' : 'false');
 });
 legendh1.appendChild(collapseBtn);
 legendh1.appendChild(titleText);
 legend.appendChild(legendh1);
-
 
 const ranges = document.createElement("div");
 ranges.className = "ranges";
@@ -851,66 +1034,38 @@ legend.appendChild(custom);
 const totalKm = DATA.trips.reduce((sum, t) => sum + (t.distanceKm || 0), 0);
 const total = document.createElement("div");
 total.className = "total";
-total.textContent = "I alt " +
-  totalKm.toLocaleString("da-DK", { minimumFractionDigits: 1, maximumFractionDigits: 1 }) +
+total.textContent = "I alt " + totalKm.toLocaleString("da-DK", { minimumFractionDigits: 1, maximumFractionDigits: 1 }) +
   " km · " + DATA.trips.length + (DATA.trips.length === 1 ? " tur" : " ture");
 legend.appendChild(total);
 
-const allBounds = [];
-const themed = [];  // repainted when the OS theme flips, as the base map is
-DATA.trips.forEach((trip) => {
-  const color = dark ? trip.colorDark : trip.colorLight;
-  const label = fmt(trip.startTime, true) + " · " +
-    (trip.distanceKm != null ? trip.distanceKm.toFixed(1) : "?") + " km" +
-    (trip.durationMin != null ? " · " + trip.durationMin + " min" : "");
-
-  // white/dark casing under the line separates overlapping trips
-  const casing = L.polyline(trip.path, { color: ring, weight: 7, opacity: 0.8, interactive: false }).addTo(map);
-  const line = L.polyline(trip.path, { color: color, weight: 3 }).addTo(map);
-  line.bindTooltip(label, { sticky: true });
-  line.on("mouseover", () => line.setStyle({ weight: 5 }));
-  line.on("mouseout", () => line.setStyle({ weight: 3 }));
-
-  const start = L.marker(trip.path[0], {
-    icon: L.divIcon({
-      className: "",
-      html: '<div class="start-icon" style="border-color:' + color + '"></div>',
-      iconSize: [10, 10], iconAnchor: [5, 5],
-    }),
-    interactive: false,
-  }).addTo(map);
-
-  trip.events.forEach((ev) => {
-    const marker = L.marker([ev.lat, ev.lon], {
-      icon: L.divIcon({
-        className: "",
-        html: '<div class="ev-icon" style="background:' + ev.color + '">' + ev.letter + "</div>",
-        iconSize: [16, 16], iconAnchor: [8, 8],
-      }),
-    }).addTo(map);
-    marker.bindTooltip(
-      ev.name + " (" + ev.severityName + ") · " + fmt(ev.time, false) +
-      (ev.g != null ? " · " + ev.g + " g" : "")
-    );
-  });
-
+const chips = [];
+DATA.trips.forEach((trip, i) => {
   const row = document.createElement("div");
   row.className = "trip";
   const chip = document.createElement("span");
   chip.className = "chip";
-  chip.style.background = color;
+  chip.style.background = tripColor(trip);
   const rowLabel = document.createElement("span");
-  rowLabel.textContent = label;
+  rowLabel.textContent = tripLabel(trip);
   row.append(chip, rowLabel);
   row.title = (trip.fromAddress || "?") + " → " + (trip.toAddress || "?");
-  row.addEventListener("click", () => map.fitBounds(line.getBounds(), { padding: [30, 30] }));
-  row.addEventListener("mouseenter", () => line.setStyle({ weight: 6 }));
-  row.addEventListener("mouseleave", () => line.setStyle({ weight: 3 }));
+  row.addEventListener("click", () => engine && engine.fitTrip(i));
+  row.addEventListener("mouseenter", () => engine && engine.emphasize(i, 6));
+  row.addEventListener("mouseleave", () => engine && engine.emphasize(i, 3));
   legend.appendChild(row);
-
-  allBounds.push(line.getBounds());
-  themed.push({ trip: trip, casing: casing, line: line, start: start, chip: chip });
+  chips.push({ trip: trip, chip: chip });
 });
+if (!DATA.trips.length) {
+  // Appended rather than through innerHTML, which would drop the listeners above.
+  const empty = document.createElement("div");
+  empty.className = "empty";
+  empty.textContent = "Ingen ture i perioden.";
+  legend.appendChild(empty);
+}
+const note = document.createElement("div");
+note.className = "muted";
+note.textContent = "A: acceleration · B: opbremsning · F: fart · S: sving";
+legend.appendChild(note);
 
 // The base map restyles itself on a theme change, so the routes drawn over it
 // have to keep up; leaving one half of the page on the old palette is worse
@@ -918,31 +1073,11 @@ DATA.trips.forEach((trip) => {
 if (darkQuery && darkQuery.addEventListener) {
   darkQuery.addEventListener("change", (event) => {
     dark = event.matches;
-    ring = dark ? "#1a1a19" : "#ffffff";
-    themed.forEach((item) => {
-      const color = dark ? item.trip.colorDark : item.trip.colorLight;
-      item.casing.setStyle({ color: ring });
-      item.line.setStyle({ color: color });
-      item.chip.style.background = color;
-      const icon = item.start.getElement();
-      const dot = icon && icon.querySelector(".start-icon");
-      if (dot) dot.style.borderColor = color;
-    });
-    setDarkMode(dark);
+    chips.forEach((item) => { item.chip.style.background = tripColor(item.trip); });
+    startMarkers.forEach((item) => { item.el.style.borderColor = tripColor(item.trip); });
+    if (engine) engine.setDark(dark);
   });
 }
-
-if (allBounds.length) {
-  const bounds = allBounds.reduce((acc, b) => acc.extend(b), L.latLngBounds(allBounds[0]));
-  map.fitBounds(bounds, { padding: [30, 30], maxZoom: 15 });
-} else {
-  legend.innerHTML += '<div class="empty">Ingen ture i perioden.</div>';
-  map.setView([56.0, 10.5], 6);
-}
-const note = document.createElement("div");
-note.className = "muted";
-note.textContent = "A: acceleration · B: opbremsning · F: fart · S: sving";
-legend.appendChild(note);
 
 requestAnimationFrame(() => {
   requestAnimationFrame(() => {

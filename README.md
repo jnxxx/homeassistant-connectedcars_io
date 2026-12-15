@@ -122,6 +122,10 @@ Worth knowing about the vector map: its source stops at zoom 14 and Home Assista
 
 The map follows your theme while it is open. When the system switches between light and dark the base map restyles and the routes repaint with it.
 
+The page uses MapLibre on its own, like the frontend does, with the routes, start dots and event markers drawn as part of the map, so they pan and zoom together with it. Leaflet is only loaded for the raster fallback. Tile requests carry the token in a header rather than in the URL, so the browser keeps its cached tiles when the token rotates.
+
+Trips are fetched from Connected Cars once and reused for 5 minutes, so reopening the map, or a dashboard reloading the card, does not wait for the API again. A trip that has just ended can take up to 5 minutes to show up.
+
 One security note: because the map page is deliberately unauthenticated, it also hands out the core's rotating tile token to whoever holds the map URL. That token only fetches map tiles through your instance and expires within the hour. Treat the map URL as the secret it is, and regenerate it by removing and re-adding the integration if it leaks.
 
 ## Debugging

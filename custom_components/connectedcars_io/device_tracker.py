@@ -33,7 +33,7 @@ async def async_setup_entry(
                 sensors.append(
                     CcTrackerEntity(vehicle, "GeoLocation", _connectedcarsclient)
                 )
-        async_add_entities(sensors, update_before_add=True)
+        async_add_entities(sensors)
 
     except Exception as err:
         _LOGGER.warning("Failed to add sensors: %s", err)
@@ -43,6 +43,16 @@ async def async_setup_entry(
 
 class CcTrackerEntity(TrackerEntity):
     """Representation of a Device TrackerEntity."""
+
+    async def async_added_to_hass(self) -> None:
+        """Fetch the first data in the background so setup does not wait."""
+        await super().async_added_to_hass()
+        self.platform.config_entry.async_create_background_task(
+            self.hass,
+            self.async_update_ha_state(True),
+            f"connectedcars_io first update {self.entity_id}",
+            eager_start=False,
+        )
 
     def __init__(self, vehicle, itemName, connectedcarsclient) -> None:
         self._vehicle = vehicle

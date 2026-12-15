@@ -152,7 +152,7 @@ async def async_setup_entry(
                         vehicle, "mileage since refuel", False, _connectedcarsclient
                     )
                 )
-        async_add_entities(sensors, update_before_add=True)
+        async_add_entities(sensors)
         async_add_entities(sensors_update_later, update_before_add=False)
 
     except Exception as err:
@@ -179,6 +179,18 @@ async def async_setup_entry(
 
 class MinVwEntity(SensorEntity):
     """Representation of a Sensor."""
+
+    async def async_added_to_hass(self) -> None:
+        """Fetch the first data in the background so setup does not wait."""
+        await super().async_added_to_hass()
+        if isinstance(self, RestoreSensor):
+            return  # MinVwEntityRestore runs its own first update
+        self.platform.config_entry.async_create_background_task(
+            self.hass,
+            self.async_update_ha_state(True),
+            f"connectedcars_io first update {self.entity_id}",
+            eager_start=False,
+        )
 
     def __init__(
         self, vehicle, itemName, entity_registry_enabled_default, connectedcarsclient
@@ -803,8 +815,14 @@ class MinVwEntityRestore(MinVwEntity, RestoreSensor):
                     self._dict[key] = last_state.attributes[key]
             _LOGGER.debug("State: %s, Attributes: %s", last_state.state, self._dict)
 
-        await MinVwEntity.async_update(self)
-        self.async_write_ha_state()
+        # Fetch the first data in the background so setup does not wait.
+        # The restored state is shown until the data has arrived.
+        self.platform.config_entry.async_create_background_task(
+            self.hass,
+            self.async_update_ha_state(True),
+            f"connectedcars_io first update {self.entity_id}",
+            eager_start=False,
+        )
 
     # async def async_get_last_sensor_data(self):
     #     """Restore Utility Meter Sensor Extra Stored Data."""

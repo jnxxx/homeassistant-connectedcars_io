@@ -1,10 +1,12 @@
 {
   "domain": "connectedcars_io",
   "name": "Connectedcars.io (Min Volkswagen)",
+  "categories": ["vehicles_transport.cars_evs"],
   "codeowners": [
     "@jnxxx"
   ],
   "config_flow": true,
+  "connectivity": ["cloud"],
   "dependencies": ["http"],
   "documentation": "https://github.com/jnxxx/homeassistant-connectedcars_io/",
   "homekit": {},
@@ -13,6 +15,6 @@
   "issue_tracker": "https://github.com/jnxxx/homeassistant-connectedcars_io/issues",
   "requirements": [],
   "ssdp": [],
-  "version": "1.2.4",
+  "version": "1.2.5",
   "zeroconf": []
 }

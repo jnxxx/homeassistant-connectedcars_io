@@ -11,7 +11,13 @@ import homeassistant.helpers.selector as selector
 import homeassistant.helpers.config_validation as cv
 import voluptuous as vol
 
-from .const import DOMAIN, CONF_HEALTH_SENSITIVITY
+from .const import (
+    CONF_HEALTH_SENSITIVITY,
+    CONF_REGION,
+    DEFAULT_REGION,
+    DOMAIN,
+    REGIONS,
+)
 from .connectedcars import ConnectedCarsClient
 
 _LOGGER = logging.getLogger(__name__)
@@ -21,6 +27,14 @@ AUTH_SCHEMA = vol.Schema(
         vol.Required(CONF_EMAIL): cv.string,
         vol.Required(CONF_PASSWORD): cv.string,
         vol.Required("namespace", default="minvolkswagen"): cv.string,
+        vol.Required(CONF_REGION, default=DEFAULT_REGION): selector.SelectSelector(
+            selector.SelectSelectorConfig(
+                options=list(REGIONS),
+                multiple=False,
+                mode=selector.SelectSelectorMode.DROPDOWN,
+                translation_key=CONF_REGION,
+            ),
+        ),
     }
 )
 
@@ -54,6 +68,7 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     user_input[CONF_EMAIL],
                     user_input[CONF_PASSWORD],
                     user_input["namespace"],
+                    user_input.get(CONF_REGION, DEFAULT_REGION),
                 )
                 token = await client._get_access_token()
 

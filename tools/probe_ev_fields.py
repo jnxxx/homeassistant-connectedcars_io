@@ -6,6 +6,10 @@ fields added to the integration actually return data for your car(s):
 
     python3 tools/probe_ev_fields.py --email you@example.com --namespace minvolkswagen
 
+Volkswagen Australia:
+
+    python3 tools/probe_ev_fields.py --email you@example.com --namespace vwaustralia:app --region au1
+
 You'll be prompted for the password (or set CC_PASSWORD in the environment).
 Namespace is the same value used by the integration's config flow:
 minvolkswagen (default), minskoda, minseat, mitaudi.
@@ -19,8 +23,12 @@ import sys
 import urllib.error
 import urllib.request
 
-AUTH_URL = "https://auth-api.connectedcars.io/auth/login/email/password"
-GRAPH_URL = "https://api.connectedcars.io/graphql"
+REGIONS = {
+    "global": "connectedcars.io",
+    "eu1": "eu1.connectedcars.io",
+    "au1": "au1.connectedcars.io",
+    "sp1": "sp1.connectedcars.io",
+}
 
 # Mirrors exactly the new fields added to the integration's vehicle query.
 QUERY = """query Probe {
@@ -85,23 +93,27 @@ def main():
     # Same values as the integration's config flow: minvolkswagen (default),
     # minskoda, minseat, mitaudi.
     ap.add_argument("--namespace", default="minvolkswagen")
+    ap.add_argument("--region", default="global", choices=sorted(REGIONS))
     args = ap.parse_args()
 
     password = os.environ.get("CC_PASSWORD") or getpass.getpass("Password: ")
     headers = {
         "Content-Type": "application/json",
         "Accept": "application/json",
-        "x-organization-namespace": f"semler:{args.namespace}",
+        "x-organization-namespace": (
+            args.namespace if ":" in args.namespace else f"semler:{args.namespace}"
+        ),
         "User-Agent": "ConnectedCars/360 CFNetwork/978.0.7 Darwin/18.7.0",
     }
 
-    auth = _post(AUTH_URL, {"email": args.email, "password": password}, headers)
+    domain = REGIONS[args.region]
+    auth = _post(f"https://auth-api.{domain}/auth/login/email/password", {"email": args.email, "password": password}, headers)
     if "token" not in auth:
         print("Auth failed:", auth)
         sys.exit(1)
     headers["Authorization"] = f"Bearer {auth['token']}"
 
-    result = _post(GRAPH_URL, {"query": QUERY}, headers)
+    result = _post(f"https://api.{domain}/graphql", {"query": QUERY}, headers)
     if "errors" in result:
         print("!! GraphQL returned errors (a field name may be wrong):")
         print(json.dumps(result["errors"], indent=2))

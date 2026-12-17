@@ -32,6 +32,15 @@ It is configurable through config flow, meaning it will popup a dialog after add
  - minseat
  - mitaudi
 
+#### Regions (outside Denmark)
+Connected Cars runs separate regional instances. Pick the region in the setup dialog:
+ - **Global** *(default)*: the Danish apps above
+ - **Australia (AU1)**: Volkswagen Australia (the GoConnect device), namespace `vwaustralia:app`
+ - **EU1** and **SP1**: other markets
+
+A namespace without a colon (for example `minvolkswagen`) gets the `semler:` prefix as before. A namespace that already contains a colon (for example `vwaustralia:app`) is sent as-is.
+If your market is not listed, log in to the [GraphiQL explorer](https://api.connectedcars.io/graphql/graphiql/) for your country and note the domain and the `X-Organization-Namespace` header it uses.
+
 #### Multiple cars
 If you have multiple cars on the same account, they should all appear.  
 If you have multiple cars of different brands, add the integration multiple times each with the suitable namespace.  

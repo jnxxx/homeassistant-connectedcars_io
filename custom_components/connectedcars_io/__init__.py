@@ -10,7 +10,7 @@ from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.util import dt as dt_util
 
-from .const import CONF_HEALTH_SENSITIVITY, DOMAIN
+from .const import CONF_HEALTH_SENSITIVITY, CONF_REGION, DEFAULT_REGION, DOMAIN
 from .connectedcars import ConnectedCarsClient
 from .map_view import (
     ConnectedCarsMapTileTokenView,
@@ -109,8 +109,12 @@ async def async_setup_entry(
     data["password"] = entry.data["password"]
     data["namespace"] = entry.data["namespace"]
     data["map_token"] = map_token
+    data[CONF_REGION] = entry.data.get(CONF_REGION, DEFAULT_REGION)
     data["connectedcarsclient"] = ConnectedCarsClient(
-        entry.data["email"], entry.data["password"], entry.data["namespace"]
+        entry.data["email"],
+        entry.data["password"],
+        entry.data["namespace"],
+        data[CONF_REGION],
     )
     # Lets entities expose the map URL without changing their constructor.
     data["connectedcarsclient"].map_token = map_token

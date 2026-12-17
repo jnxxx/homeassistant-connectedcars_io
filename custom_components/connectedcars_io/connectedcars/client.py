@@ -9,6 +9,8 @@ import traceback
 import aiohttp
 from dateutil.relativedelta import relativedelta
 
+from ..const import DEFAULT_REGION, REGIONS, full_namespace
+
 # import hashlib
 
 # Test
@@ -36,18 +38,39 @@ TRIP_POSITION_FIELDS = ",\n      positions{latitude, longitude, time}"
 class ConnectedCarsClient:
     """Primary exported interface for connectedcars.io API wrapper."""
 
-    def __init__(self, email, password, namespace) -> None:
+    def __init__(
+        self, email, password, namespace, region: str = DEFAULT_REGION
+    ) -> None:
         """Initialize."""
         self._email = email
         self._password = password
         self._namespace = namespace
-        self._base_url_auth = "https://auth-api.connectedcars.io/"
-        self._base_url_graph = "https://api.connectedcars.io/"
+        self._ns_header = full_namespace(namespace)
+        domain = REGIONS.get(region, REGIONS[DEFAULT_REGION])
+        self._base_url_auth = f"https://auth-api.{domain}/"
+        self._base_url_graph = f"https://api.{domain}/"
+        self._retry_after = None
         self._accesstoken = None
         self._at_expires = None
         self._data = None
         self._data_expires = None
         self._lock_update = asyncio.Lock()
+
+    def _is_backing_off(self) -> bool:
+        """Return True while the API has asked us to wait (HTTP 429)."""
+        return self._retry_after is not None and datetime.now(UTC) < self._retry_after
+
+    def _handle_rate_limit(self, response) -> None:
+        """Respect the Retry-After header of a 429 response."""
+        try:
+            wait = int(response.headers.get("Retry-After", 60))
+        except ValueError:
+            wait = 60
+        wait = max(wait, 1)
+        self._retry_after = datetime.now(UTC) + timedelta(seconds=wait)
+        _LOGGER.warning(
+            "Connected Cars API rate limit hit, pausing requests for %s seconds", wait
+        )
 
     async def get_next_service_data_predicted(self, vehicle_id):
         """Calculate number of days until next service. Prodicted."""
@@ -67,10 +90,12 @@ class ConnectedCarsClient:
 
         try:
             async with self._lock_update:
+                if self._is_backing_off():
+                    return None
                 headers = {
                     "Content-Type": "application/json",
                     "Accept": "application/json",
-                    "x-organization-namespace": f"semler:{self._namespace}",
+                    "x-organization-namespace": self._ns_header,
                     "User-Agent": "ConnectedCars/360 CFNetwork/978.0.7 Darwin/18.7.0",
                     "Authorization": f"Bearer {await self._get_access_token()}",
                 }
@@ -82,7 +107,9 @@ class ConnectedCarsClient:
                     aiohttp.ClientSession() as session,
                     session.post(req_url, json=req_body, headers=headers) as response,
                 ):
-                    if response.ok:
+                    if response.status == 429:
+                        self._handle_rate_limit(response)
+                    elif response.ok:
                         ret = await response.json()
                     else:
                         _LOGGER.warning(
@@ -713,7 +740,8 @@ vehicle(id: %s) {
                 self._data_expires is None
                 or self._data is None
                 or datetime.now(UTC) > self._data_expires
-            ):
+            ) and not (self._data is not None and self._is_backing_off()):
+                previous_data = self._data
                 self._data_expires = None
                 self._data = None
 
@@ -895,7 +923,7 @@ vehicle(id: %s) {
                 headers = {
                     "Content-Type": "application/json",
                     "Accept": "application/json",
-                    "x-organization-namespace": f"semler:{self._namespace}",
+                    "x-organization-namespace": self._ns_header,
                     "User-Agent": "ConnectedCars/360 CFNetwork/978.0.7 Darwin/18.7.0",
                     "Authorization": f"Bearer {await self._get_access_token()}",
                 }
@@ -910,6 +938,12 @@ vehicle(id: %s) {
                     aiohttp.ClientSession() as session,
                     session.post(req_url, json=req_body, headers=headers) as response,
                 ):
+                    if response.status == 429:
+                        # Keep serving the last good data until we may retry.
+                        self._handle_rate_limit(response)
+                        self._data = previous_data
+                        self._data_expires = self._retry_after
+                        return self._data
                     self._data = await response.json()
                     # self._data = json.loads('')
                     _LOGGER.debug("Got vehicle data: %s", json.dumps(self._data))
@@ -955,7 +989,7 @@ vehicle(id: %s) {
             headers = {
                 "Content-Type": "application/json",
                 "Accept": "application/json",
-                "x-organization-namespace": f"semler:{self._namespace}",
+                "x-organization-namespace": self._ns_header,
                 "User-Agent": "ConnectedCars/360 CFNetwork/978.0.7 Darwin/18.7.0",
             }
             body = {"email": self._email, "password": self._password}

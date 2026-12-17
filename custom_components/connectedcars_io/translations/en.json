@@ -11,17 +11,16 @@
                 "data": {
                     "email": "Email",
                     "password": "Password",
-                    "namespace": "Namespace"
+                    "namespace": "Namespace",
+                    "region": "Region"
                 },
-                "description": "Enter credentials.\n\nKnown namespaces: minvolkswagen, minskoda, minseat, mitaudi",
+                "description": "Enter credentials.\n\nKnown namespaces: minvolkswagen, minskoda, minseat, mitaudi (Denmark, region Global). Volkswagen Australia: namespace vwaustralia:app with region Australia (AU1).\n\nNamespaces without a colon get the semler: prefix; enter a full namespace such as vwaustralia:app to use it as-is.",
                 "title": "Authentication"
             }
         }
     },
-
     "options": {
-        "error": {
-        },
+        "error": {},
         "step": {
             "init": {
                 "data": {
@@ -32,7 +31,6 @@
             }
         }
     },
-
     "selector": {
         "health_sensitivity": {
             "options": {
@@ -41,7 +39,14 @@
                 "low": "Low: Any lamp, any error codes and poor battery",
                 "all": "Any: Any indication"
             }
+        },
+        "region": {
+            "options": {
+                "global": "Global (Denmark and default)",
+                "eu1": "Europe (EU1)",
+                "au1": "Australia (AU1)",
+                "sp1": "SP1"
+            }
         }
     }
-
 }

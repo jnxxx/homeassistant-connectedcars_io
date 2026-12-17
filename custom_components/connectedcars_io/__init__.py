@@ -20,6 +20,7 @@ from .map_view import (
 
 _LOGGER = logging.getLogger(__name__)
 PLATFORMS = ["binary_sensor", "device_tracker", "sensor"]
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 SERVICE_GET_TRIPS = "get_trips"
 GET_TRIPS_SCHEMA = vol.Schema(

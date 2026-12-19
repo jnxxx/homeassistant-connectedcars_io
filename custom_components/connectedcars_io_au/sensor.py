@@ -1,4 +1,4 @@
-"""Support for connectedcars.io / Min Volkswagen integration."""
+"""Support for connectedcars.io / AU Volkswagen integration."""
 
 from datetime import UTC, datetime, timedelta, timezone
 import logging

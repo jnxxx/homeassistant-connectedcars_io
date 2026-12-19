@@ -1,21 +1,21 @@
-
-# Connectedcars.io (Min Volkswagen)
+# Connectedcars.io (AU Volkswagen)
 
 [![hacs_badge](https://img.shields.io/badge/HACS-Custom-orange.svg)](https://github.com/custom-components/hacs)
 
-The `Connectedcars.io (Min Volkswagen)` component is a Home Assistant custom component for showing car information for Danish Volkswagens equipped with the hardware to send data to the mobile app "Min Volkswagen". 
-Min Skoda, Min Seat and Mit Audi all use the same backend and should work as well, although still not tested.
+The `Connectedcars.io (AU Volkswagen)` component is a Home Assistant custom component for showing car information for Australian Volkswagens equipped with the hardware to send data to the mobile app "Go Connect".
+
+This is a fork of [jnxxx/homeassistant-connectedcars_io](https://github.com/jnxxx/homeassistant-connectedcars_io) with the Australian changes from [simon-harrison-evo2/homeassistant-connectedcars_io](https://github.com/simon-harrison-evo2/homeassistant-connectedcars_io).
 
 ## Installation
 ---
 ### Manual Installation
-  1. Copy  `connectedcars_io`  folder into your custom_components folder in your hass configuration directory.
+  1. Copy  `connectedcars_io_au` folder into your custom_components folder in your hass configuration directory.
   2. Restart Home Assistant.
 
 ### Installation with HACS (Home Assistant Community Store)
   1. Ensure that [HACS](https://hacs.xyz/) is installed.
   2. In HACS / Integrations / Kebab menu / Custom repositories, add the url the this repository.
-  3. Search for and install the `Connectedcars.io (Min Volkswagen)` integration.
+  3. Search for and install the `Connectedcars.io (AU Volkswagen)` integration.
   4. Restart Home Assistant.
 
 
@@ -23,14 +23,11 @@ Min Skoda, Min Seat and Mit Audi all use the same backend and should work as wel
 
 It is configurable through config flow, meaning it will popup a dialog after adding the integration.
   1. Head to Configuration --> Integrations
-  2. Add new and search for `Connectedcars.io (Min Volkswagen)` 
+  2. Add new and search for `Connectedcars.io (AU Volkswagen)` 
   3. Enter credentials and namespace.
 
 #### Currently known namespaces
- - minvolkswagen *(default)*
- - minskoda
- - minseat
- - mitaudi
+ - vwaustralia:app *(default)*
 
 #### Multiple cars
 If you have multiple cars on the same account, they should all appear.  
@@ -75,14 +72,14 @@ All sensors may not be reported correctedly with all cars.
 Among others fuelPercentage is one of those.
 
 ## Events
-A `connectedcars_io_event` event is fired on the Home Assistant event bus, usable as an automation trigger:
+A `connectedcars_io_au_event` event is fired on the Home Assistant event bus, usable as an automation trigger:
 * `charging_started` / `charging_stopped` (EV) — when the car starts or stops charging. Data: `type`, `vin`, `make`, `model`, `license_plate` and `charge_percentage` (state of charge when the event fired).
 * `trip_ended` — when a new completed trip is detected. Data: `type`, `vin`, `make`, `model`, `license_plate` and `trip` with the full trip details (times, addresses, mileage, fuel/electricity used, acceleration/brake/turn counters and the individual `events` with type, time and g-force). Since events show up in the Logbook, this also gives a browsable trip history.
 
 ```yaml
 trigger:
   - platform: event
-    event_type: connectedcars_io_event
+    event_type: connectedcars_io_au_event
     event_data:
       type: trip_ended  # or charging_started / charging_stopped
 ```
@@ -90,10 +87,10 @@ trigger:
 Note the API is polled, so events fire up to a few minutes after the fact.
 
 ## Services
-`connectedcars_io.get_trips` returns the trip history (newest first), for use in scripts or template cards. All fields are optional: `vin` (needed with multiple cars), `from_time` / `to_time` (range filter), `limit` (default 20, max 100) and `include_events` (include the individual driving events per trip).
+`connectedcars_io_au.get_trips` returns the trip history (newest first), for use in scripts or template cards. All fields are optional: `vin` (needed with multiple cars), `from_time` / `to_time` (range filter), `limit` (default 20, max 100) and `include_events` (include the individual driving events per trip).
 
 ```yaml
-action: connectedcars_io.get_trips
+action: connectedcars_io_au.get_trips
 data:
   from_time: "2026-07-01T00:00:00+02:00"
   limit: 50
@@ -135,20 +132,20 @@ It is possible to debug log the raw response from the API. This is done by setti
 logger: 
   default: info
   logs: 
-    custom_components.connectedcars_io: debug
+    custom_components.connectedcars_io_au: debug
 ```
 
 ## Examples
 
 Configuration  
-![Config](https://github.com/jnxxx/homeassistant-connectedcars_io/raw/main/images/config.png)  
-![Options](https://github.com/jnxxx/homeassistant-connectedcars_io/raw/main/images/options.png)
+![Config](https://github.com/Jam3s97/homeassistant-connectedcars_io/raw/main/images/config.png)  
+![Options](https://github.com/Jam3s97/homeassistant-connectedcars_io/raw/main/images/options.png)
 
 Device  
-![Device](https://github.com/jnxxx/homeassistant-connectedcars_io/raw/main/images/device.png)
+![Device](https://github.com/Jam3s97/homeassistant-connectedcars_io/raw/main/images/device.png)
 
 Dashboard  
-![Dashboard](https://github.com/jnxxx/homeassistant-connectedcars_io/raw/main/images/dashboard.png)
+![Dashboard](https://github.com/Jam3s97/homeassistant-connectedcars_io/raw/main/images/dashboard.png)
 
 Location state  
-![Location state](https://github.com/jnxxx/homeassistant-connectedcars_io/raw/main/images/location_state.png)
+![Location state](https://github.com/Jam3s97/homeassistant-connectedcars_io/raw/main/images/location_state.png)

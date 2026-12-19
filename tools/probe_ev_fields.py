@@ -4,11 +4,11 @@
 Zero dependencies (stdlib only). Run it against your own account to confirm the
 fields added to the integration actually return data for your car(s):
 
-    python3 tools/probe_ev_fields.py --email you@example.com --namespace minvolkswagen
+    python3 tools/probe_ev_fields.py --email you@example.com --namespace vwaustralia:app
 
 You'll be prompted for the password (or set CC_PASSWORD in the environment).
 Namespace is the same value used by the integration's config flow:
-minvolkswagen (default), minskoda, minseat, mitaudi.
+vwaustralia:app (default).
 """
 
 import argparse
@@ -19,8 +19,8 @@ import sys
 import urllib.error
 import urllib.request
 
-AUTH_URL = "https://auth-api.connectedcars.io/auth/login/email/password"
-GRAPH_URL = "https://api.connectedcars.io/graphql"
+AUTH_URL = "https://auth-api.au1.connectedcars.io/auth/login/email/password"
+GRAPH_URL = "https://api.au1.connectedcars.io/graphql"
 
 # Mirrors exactly the new fields added to the integration's vehicle query.
 QUERY = """query Probe {
@@ -82,16 +82,16 @@ def _post(url, body, headers):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--email", required=True)
-    # Same values as the integration's config flow: minvolkswagen (default),
+    # Same values as the integration's config flow: vwaustralia:app (default),
     # minskoda, minseat, mitaudi.
-    ap.add_argument("--namespace", default="minvolkswagen")
+    ap.add_argument("--namespace", default="vwaustralia:app")
     args = ap.parse_args()
 
     password = os.environ.get("CC_PASSWORD") or getpass.getpass("Password: ")
     headers = {
         "Content-Type": "application/json",
         "Accept": "application/json",
-        "x-organization-namespace": f"semler:{args.namespace}",
+        "x-organization-namespace": args.namespace,
         "User-Agent": "ConnectedCars/360 CFNetwork/978.0.7 Darwin/18.7.0",
     }
 

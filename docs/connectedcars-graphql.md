@@ -6,18 +6,18 @@ publicly documented and self-describing:
 - Official docs: <https://github.com/connectedcars/docs> (`graphql.md`,
   `auth-api.md`, `push-v2.md`, `webhooks.md`, `data-overview/`).
 - Interactive explorer + schema introspection:
-  <https://api.connectedcars.io/graphql/graphiql/>.
+  <https://api.au1.connectedcars.io/graphql/graphiql/>.
 
 Everything below was confirmed against the live schema (introspection) and a
 real vehicle.
 
 ## Transport
 
-- **Auth:** `POST https://auth-api.connectedcars.io/auth/login/email/password`
-  (regional variants `auth-api.eu1` / `au1` / `sp1`). Returns `{ token, expires }`.
-- **Data:** `POST https://api.connectedcars.io/graphql`, `Authorization: Bearer
-  <token>`, `x-organization-namespace: semler:<namespace>` where `<namespace>`
-  is the brand app: `minvolkswagen`, `minskoda`, `minseat`, `mitaudi`.
+- **Auth:** `POST https://auth-api.au1.connectedcars.io/auth/login/email/password`
+  (other regions: no prefix, `eu1`, `sp1`). Returns `{ token, expires }`.
+- **Data:** `POST https://api.au1.connectedcars.io/graphql`, `Authorization: Bearer
+  <token>`, `x-organization-namespace: <namespace>` where `<namespace>`
+  is `vwaustralia:app` for Australia.
 
 ## Capabilities
 
@@ -110,5 +110,5 @@ integration uses and prints the fields per vehicle, so you can confirm field
 names resolve and see which return data for your car:
 
 ```
-python3 tools/probe_ev_fields.py --email you@example.com --namespace minvolkswagen
+python3 tools/probe_ev_fields.py --email you@example.com --namespace vwaustralia:app
 ```

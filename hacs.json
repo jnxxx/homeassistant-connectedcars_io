@@ -1,8 +1,6 @@
 {
-  "name": "Connectedcars.io (Min Volkswagen)",
+  "name": "Connectedcars.io (AU Volkswagen)",
   "render_readme": true,
-  "country": ["DK"],
-  "homeassistant": "2024.12.0",
-  "zip_release": true,
-  "filename": "connectedcars_io.zip"
+  "country": ["AU"],
+  "homeassistant": "2024.12.0"
 }

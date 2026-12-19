@@ -1,18 +1,18 @@
 {
-  "domain": "connectedcars_io",
-  "name": "Connectedcars.io (Min Volkswagen)",
+  "domain": "connectedcars_io_au",
+  "name": "Connectedcars.io (AU Volkswagen)",
   "categories": ["vehicles_transport.cars_evs"],
   "codeowners": [
-    "@jnxxx"
+    "@Jam3s97"
   ],
   "config_flow": true,
   "connectivity": ["cloud"],
   "dependencies": ["http"],
-  "documentation": "https://github.com/jnxxx/homeassistant-connectedcars_io/",
+  "documentation": "https://github.com/Jam3s97/homeassistant-connectedcars_io/",
   "homekit": {},
   "integration_type": "hub",
   "iot_class": "cloud_polling",
-  "issue_tracker": "https://github.com/jnxxx/homeassistant-connectedcars_io/issues",
+  "issue_tracker": "https://github.com/Jam3s97/homeassistant-connectedcars_io/issues",
   "requirements": [],
   "ssdp": [],
   "version": "1.2.5",

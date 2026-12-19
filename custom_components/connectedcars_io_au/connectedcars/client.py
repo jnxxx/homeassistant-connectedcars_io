@@ -33,6 +33,10 @@ TRIP_EVENT_FIELDS = ",\n      profilings{type, time, gForce}"
 TRIP_POSITION_FIELDS = ",\n      positions{latitude, longitude, time}"
 
 
+class RateLimitError(Exception):
+    """The API answered HTTP 429, or a wait it asked for is still running."""
+
+
 class ConnectedCarsClient:
     """Primary exported interface for connectedcars.io API wrapper."""
 
@@ -48,6 +52,26 @@ class ConnectedCarsClient:
         self._data = None
         self._data_expires = None
         self._lock_update = asyncio.Lock()
+        self._retry_after = None
+
+    def _check_backoff(self) -> None:
+        """Do not send requests while the API has asked us to wait."""
+        if self._retry_after is not None and datetime.now(UTC) < self._retry_after:
+            raise RateLimitError("Connected Cars API rate limit, waiting to retry")
+
+    def _check_rate_limit(self, response) -> None:
+        """Record the wait asked for by a 429 response."""
+        if response.status != 429:
+            return
+        try:
+            wait = max(int(response.headers.get("Retry-After", 60)), 1)
+        except ValueError:
+            wait = 60
+        self._retry_after = datetime.now(UTC) + timedelta(seconds=wait)
+        _LOGGER.warning(
+            "Connected Cars API rate limit hit, pausing requests for %s seconds", wait
+        )
+        raise RateLimitError("Connected Cars API rate limit, waiting to retry")
 
     async def get_next_service_data_predicted(self, vehicle_id):
         """Calculate number of days until next service. Prodicted."""
@@ -67,6 +91,7 @@ class ConnectedCarsClient:
 
         try:
             async with self._lock_update:
+                self._check_backoff()
                 headers = {
                     "Content-Type": "application/json",
                     "Accept": "application/json",
@@ -82,6 +107,7 @@ class ConnectedCarsClient:
                     aiohttp.ClientSession() as session,
                     session.post(req_url, json=req_body, headers=headers) as response,
                 ):
+                    self._check_rate_limit(response)
                     if response.ok:
                         ret = await response.json()
                     else:
@@ -100,6 +126,8 @@ class ConnectedCarsClient:
                 #                 "Unexpected response: %s", await response.read()
                 #             )
 
+        except RateLimitError as err:
+            _LOGGER.debug("%s", err)
         except aiohttp.ClientConnectionError as err:
             _LOGGER.warning("Connection error: %s", str(err))
             _LOGGER.debug("%s", traceback.format_exc())
@@ -663,6 +691,9 @@ vehicle(id: %s) {
                 )
 
                 vehicle_data = await self.api_request(req_param)
+                if vehicle_data is None:
+                    # Limited: fail setup so it is retried with all sensors.
+                    self._check_backoff()
                 if (
                     self._get_vehicle_value(
                         vehicle_data,
@@ -706,7 +737,16 @@ vehicle(id: %s) {
         return vehicles
 
     async def _get_vehicle_data(self):
-        """Read data from API."""
+        """Read data from API, keeping the last good data while rate limited."""
+        try:
+            return await self._refresh_vehicle_data()
+        except RateLimitError:
+            if self._data is None:
+                raise  # Nothing to fall back on; the caller retries later.
+            return self._data
+
+    async def _refresh_vehicle_data(self):
+        """Request new data from the API when the cached data has expired."""
 
         async with self._lock_update:
             if (
@@ -715,7 +755,6 @@ vehicle(id: %s) {
                 or datetime.now(UTC) > self._data_expires
             ):
                 self._data_expires = None
-                self._data = None
 
                 req_param = """query User {
   viewer {
@@ -890,6 +929,7 @@ vehicle(id: %s) {
   }
 }
           """
+                self._check_backoff()
                 req_body = {"query": req_param}
 
                 headers = {
@@ -910,6 +950,7 @@ vehicle(id: %s) {
                     aiohttp.ClientSession() as session,
                     session.post(req_url, json=req_body, headers=headers) as response,
                 ):
+                    self._check_rate_limit(response)
                     self._data = await response.json()
                     # self._data = json.loads('')
                     _LOGGER.debug("Got vehicle data: %s", json.dumps(self._data))
@@ -966,6 +1007,7 @@ vehicle(id: %s) {
                 self._at_expires = None
                 result_json = None
 
+                self._check_backoff()
                 _LOGGER.debug("Getting access token...")
 
                 auth_url = self._base_url_auth + "auth/login/email/password"
@@ -979,6 +1021,7 @@ vehicle(id: %s) {
                     aiohttp.ClientSession() as session,
                     session.post(auth_url, json=body, headers=headers) as response,
                 ):
+                    self._check_rate_limit(response)
                     result_json = await response.json()
 
                 # result = await requests.post(auth_url, json = body, headers = headers)
